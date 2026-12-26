@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for new GZ302EA camera build targets
+
+[Timer]
+OnStartupSec=2min
+OnUnitInactiveSec=30min
+
+[Install]
+WantedBy=timers.target

@@ -1,12 +1,32 @@
-# ASUS GZ302EA rear camera on Fedora
+# ASUS GZ302EA rear camera on Linux
 
 [中文安装说明](README.zh-CN.md)
 
 An experimental Fedora port for the 13 MP OV13B10 rear camera in the ASUS ROG Flow Z13 GZ302EA. The release supports **Fedora 45 x86_64 with kernel `7.3.11-300.fc45.x86_64`**. The camera was tested on that machine with Secure Boot on, by capturing a 1920×1080 NV12 stream, closing it, and opening it a second time. The prebuilt modules are unsigned. The installer signs them with a key generated on the target machine.
 
-These modules include an experimental replacement for AMDGPU. Keep a stock Fedora kernel available in GRUB. Use a local session for installation and reboot testing. A newer kernel needs a separate port and build. This installer leaves Fedora's kernel updates and GRUB defaults alone.
+These modules include an experimental replacement for AMDGPU. Keep a stock Fedora kernel available in GRUB. Use a local session for installation and reboot testing. This installer leaves Fedora's kernel updates and GRUB defaults alone.
 
-## Install
+## Automatic rebuilds on Fedora
+
+Standard Fedora x86_64 7.3.x kernels are candidates for compilation. Only the exact release above has passed hardware testing. Other kernel families and distributions need separate ports. Each build checks the source RPM against the development package, verifies its signature, checks the patch and validates module names and kernel release. Run from the repository root.
+
+```bash
+sudo dnf install kernel-devel-matched git gcc make binutils cpio rpm elfutils-libelf-devel openssl-devel xz zstd
+./scripts/autobuild.sh enable
+journalctl --user -u gz302-camera.service -n 30
+```
+
+The systemd user service watches kernel and header directories while logged in. It also scans after login and every 30 minutes. Missing kernel-devel packages defer builds. Failed downloads and builds retry on the next scan. Repeat enable after updating this checkout to refresh the installed snapshot. Run `./scripts/autobuild.sh disable` to stop automation. Run `./scripts/rebuild.sh` for the running kernel or pass a full kernel release and an optional local source RPM for builds missing from mirrors.
+
+The service stages unsigned modules. Follow the tool, firmware and MOK steps below before first installation. Boot the target kernel as default and use these commands to check and install the result. Installation replaces AMDGPU for this kernel. Keep a stock fallback. Each kernel has a separate boot image backup. From a fallback boot use `sudo ./scripts/camera-setup.sh uninstall TARGET-KERNEL-RELEASE`.
+
+```bash
+modules="${XDG_CACHE_HOME:-$HOME/.cache}/asus-gz302-linux-camera/$(uname -r)"
+./scripts/camera-setup.sh check "$modules" "$HOME/.cache/gz302-camera-firmware"
+sudo ./scripts/camera-setup.sh install "$modules" "$HOME/.cache/gz302-camera-firmware"
+```
+
+## Install the v0.1.0 prebuilt release
 
 1. Confirm `uname -r` prints `7.3.11-300.fc45.x86_64` and that this is your normal Fedora boot entry. Confirm `cat /sys/class/dmi/id/board_name` prints `GZ302EA`.
 2. Install the Fedora tools:
@@ -15,7 +35,7 @@ These modules include an experimental replacement for AMDGPU. Keep a stock Fedor
    sudo dnf install curl 7zip python3-unicorn xz zstd openssl mokutil dracut grubby kernel-devel-7.3.11-300.fc45.x86_64
    ```
 
-3. Download `gz302-camera-7.3.11-300.fc45.x86_64.tar.xz` and `SHA256SUMS` from the [release](https://github.com/yanghua-177/gz302-fedora-camera/releases/tag/v0.1.0). In their download directory, check the archive and extract it:
+3. Download `gz302-camera-7.3.11-300.fc45.x86_64.tar.xz` and `SHA256SUMS` from the [release](https://github.com/yanghua-177/asus-gz302-linux-camera/releases/tag/v0.1.0). In their download directory, check the archive and extract it:
 
    ```bash
    grep '  gz302-camera-7.3.11-300.fc45.x86_64.tar.xz$' SHA256SUMS | sha256sum --check
@@ -45,7 +65,7 @@ If the screen does not come up, boot an older stock Fedora kernel from GRUB. In 
 
 ## Build from source
 
-Install `git gcc make binutils cpio rpm elfutils-libelf-devel openssl-devel` and the exact `kernel-devel` RPM above. Use the released Fedora source RPM as the second argument or allow the script to download the pinned RPM. An empty output directory is required.
+Install `git gcc make binutils cpio rpm elfutils-libelf-devel openssl-devel` and the exact `kernel-devel` RPM above. Use the released Fedora source RPM as the second argument or allow the script to download the matching RPM from Fedora source repositories. An empty output directory is required.
 
 ```bash
 ./scripts/build-modules.sh ./build/modules /path/to/kernel-7.3.11-300.fc45.src.rpm

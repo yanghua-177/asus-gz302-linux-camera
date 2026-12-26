@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch kernel and development package updates
+
+[Path]
+PathChanged=/usr/src/kernels
+PathChanged=/usr/lib/modules
+
+[Install]
+WantedBy=default.target

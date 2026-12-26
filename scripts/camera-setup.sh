@@ -3,15 +3,26 @@
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
-kernel=7.3.11-300.fc45.x86_64
+source "$repo/scripts/kernel-profile.sh"
+kernel=$(uname -r)
+if [[ ${1:-} == uninstall && $# == 2 ]]; then
+    kernel=$2
+    set -- uninstall
+fi
+kernel_profile "$kernel" || { echo "Unsupported kernel $kernel" >&2; exit 1; }
 state=/var/lib/gz302-fedora-camera
 key="$state/module.key"
 certificate="$state/module.der"
 modules="/usr/lib/modules/$kernel/updates/gz302-fedora-camera"
-conf=/etc/dracut.conf.d/81-gz302-fedora-camera.conf
 firmware=/usr/lib/firmware/amdgpu
 image="/boot/initramfs-$kernel.img"
-backup="$state/original-initramfs.img"
+record="$state/$kernel"
+conf="/etc/dracut.conf.d/81-gz302-fedora-camera-$kernel.conf"
+if [[ $kernel == 7.3.11-300.fc45.x86_64 ]]; then
+    record=$state
+    conf=/etc/dracut.conf.d/81-gz302-fedora-camera.conf
+fi
+backup="$record/original-initramfs.img"
 sign_file="/usr/src/kernels/$kernel/scripts/sign-file"
 names=( amdgpu amd_isp4 amd_isp4_capture ov13b10 )
 
@@ -22,7 +33,7 @@ Usage:
   $0 check MODULE-DIRECTORY FIRMWARE-DIRECTORY
   sudo $0 enroll
   sudo $0 install MODULE-DIRECTORY FIRMWARE-DIRECTORY
-  sudo $0 uninstall
+  sudo $0 uninstall [KERNEL-RELEASE]
 USAGE
 }
 
@@ -63,6 +74,22 @@ key_is_enrolled() {
     '
 }
 
+exec 9>/run/gz302-camera.lock
+flock 9
+
+remove_unused_firmware() {
+    [[ ! -e "$state/external-firmware" ]] || return 0
+    if [[ -f "$state/installed" ]] || compgen -G "$state/*/installed" >/dev/null; then
+        return
+    fi
+    while read -r digest file; do
+        path="$firmware/$file"
+        if [[ -f "$path" && $(sha256sum < "$path" | cut -d ' ' -f 1) == "$digest" ]]; then
+            unlink -- "$path"
+        fi
+    done < "$repo/scripts/firmware.sha256"
+}
+
 case "$action" in
     enroll)
         install -d -m 0700 "$state"
@@ -90,7 +117,8 @@ case "$action" in
         ;;
     install) ;;
     uninstall)
-        [[ -f "$state/installed" && -f "$backup" ]] || fail 'No installation managed by this script.'
+        [[ -d /usr/lib/modules/$kernel && -f "$image" ]] || fail "Missing boot files for $kernel."
+        [[ -f "$record/installed" && -f "$backup" ]] || fail 'No installation managed by this script.'
         # Restore the stock boot image before removing any module files.
         candidate=$(mktemp --tmpdir=/boot .gz302-camera.XXXXXXXX)
         cp -a -- "$backup" "$candidate"
@@ -100,15 +128,10 @@ case "$action" in
         done
         [[ ! -d "$modules" ]] || rmdir -- "$modules"
         [[ ! -f "$conf" ]] || unlink -- "$conf"
-        while read -r digest file; do
-            path="$firmware/$file"
-            if [[ -f "$path" && $(sha256sum < "$path" | cut -d ' ' -f 1) == "$digest" ]]; then
-                unlink -- "$path"
-            fi
-        done < "$repo/scripts/firmware.sha256"
         depmod "$kernel"
-        unlink -- "$state/installed"
+        unlink -- "$record/installed"
         unlink -- "$backup"
+        remove_unused_firmware
         echo 'Stock startup image restored. Reboot to unload the camera drivers.'
         exit 0
         ;;
@@ -119,12 +142,23 @@ esac
 [[ $(basename "$(grubby --default-kernel)") == "vmlinuz-$kernel" ]] || fail "The default boot entry must select $kernel."
 [[ -f "$image" && -x "$sign_file" ]] || fail "Install kernel-devel-$kernel and ensure the stock boot image exists."
 [[ -f "$key" && -f "$certificate" ]] && key_is_enrolled || fail 'Run enroll and complete MOK Manager first.'
-for path in "$modules" "$conf" "$backup" "$state/installed"; do
+for path in "$modules" "$conf" "$backup" "$record/installed"; do
     [[ ! -e "$path" ]] || fail "An installation already uses $path."
 done
+shared=false
 while read -r _ file; do
-    [[ ! -e "$firmware/$file" ]] || fail "Existing firmware $file must be handled before installation."
+    if [[ -e "$firmware/$file" || -L "$firmware/$file" ]]; then
+        shared=true
+    fi
 done < "$repo/scripts/firmware.sha256"
+if "$shared"; then
+    (cd "$firmware" && sha256sum -c "$repo/scripts/firmware.sha256")
+    if [[ ! -f "$state/installed" ]] && ! compgen -G "$state/*/installed" >/dev/null; then
+        touch "$state/external-firmware"
+    fi
+else
+    rm -f "$state/external-firmware"
+fi
 for name in "${names[@]}"; do
     [[ $(modinfo -k "$kernel" -F filename "$name") == */kernel/* ]] || fail "An existing override supplies $name."
 done
@@ -136,19 +170,18 @@ done_installing=false
 rollback() {
     local status=$?
     if "$started" && ! "$done_installing"; then
+        rm -f "$backup.partial"
         if [[ -f "$backup" ]]; then
             cp -a -- "$backup" "$image"
             unlink -- "$backup"
         fi
-        [[ ! -e "$state/installed" ]] || unlink -- "$state/installed"
+        [[ ! -e "$record/installed" ]] || unlink -- "$record/installed"
         [[ ! -f "$conf" ]] || unlink -- "$conf"
         for name in "${names[@]}"; do
             [[ ! -f "$modules/$name.ko" ]] || unlink -- "$modules/$name.ko"
         done
         [[ ! -d "$modules" ]] || rmdir -- "$modules"
-        while read -r _ file; do
-            [[ ! -f "$firmware/$file" ]] || unlink -- "$firmware/$file"
-        done < "$repo/scripts/firmware.sha256"
+        remove_unused_firmware
         depmod "$kernel"
     fi
     [[ -z "$candidate" || ! -f "$candidate" ]] || unlink -- "$candidate"
@@ -157,6 +190,7 @@ rollback() {
 }
 trap rollback EXIT
 
+install -d -m 0700 "$record"
 started=true
 install -d -m 0755 "$modules"
 for name in "${names[@]}"; do
@@ -164,6 +198,7 @@ for name in "${names[@]}"; do
     "$sign_file" sha512 "$key" "$certificate" "$modules/$name.ko"
 done
 while read -r _ file; do
+    "$shared" && continue
     install -m 0644 "$firmware_input/$file" "$firmware/$file"
     restorecon "$firmware/$file"
 done < "$repo/scripts/firmware.sha256"
@@ -176,13 +211,14 @@ done
 
 printf '%s\n' 'softdep amdgpu pre: amd_isp4' > "$state/modprobe.conf"
 cat > "$work/dracut.conf" <<'CONFIG'
-if [[ ${kernel:-} == 7.3.11-300.fc45.x86_64 ]]; then
+if [[ ${kernel:-} == @KERNEL@ ]]; then
     force_drivers+=" amd_isp4 ov13b10 amdgpu amd_isp4_capture "
     install_items+=" /usr/lib/firmware/amdgpu/gz302-isp_4_1_1.bin "
     include_src=( "${include_src[@]}" "/var/lib/gz302-fedora-camera/modprobe.conf" )
     include_target=( "${include_target[@]}" "/etc/modprobe.d/gz302-fedora-camera.conf" )
 fi
 CONFIG
+sed -i "s/@KERNEL@/$kernel/" "$work/dracut.conf"
 install -m 0644 "$work/dracut.conf" "$conf"
 restorecon "$conf"
 dracut "$work/camera.img" "$kernel"
@@ -198,8 +234,9 @@ grep -Fq 'usr/lib/firmware/amdgpu/gz302-isp_4_1_1.bin' "$work/contents"
 
 candidate=$(mktemp --tmpdir=/boot .gz302-camera.XXXXXXXX)
 install -m 0600 "$work/camera.img" "$candidate"
-cp -a -- "$image" "$backup"
-printf '%s\n' "$kernel" > "$state/installed"
+cp -a -- "$image" "$backup.partial"
+mv -T "$backup.partial" "$backup"
+printf '%s\n' "$kernel" > "$record/installed"
 mv -T -- "$candidate" "$image"
 restorecon "$image"
 done_installing=true

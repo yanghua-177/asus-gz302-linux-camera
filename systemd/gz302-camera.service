@@ -1,0 +1,9 @@
+[Unit]
+Description=Build GZ302EA camera modules for installed kernels
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/lib/asus-gz302-linux-camera/scripts/rebuild.sh --scan
+Nice=15
+NoNewPrivileges=yes
+TimeoutStartSec=1h
