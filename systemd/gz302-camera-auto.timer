@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Fedora camera update and trial status
+
+[Timer]
+OnBootSec=75s
+OnUnitInactiveSec=20min
+
+[Install]
+WantedBy=timers.target

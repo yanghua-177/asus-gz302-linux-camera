@@ -1,0 +1,16 @@
+[Unit]
+Description=Stage or validate a one-shot GZ302EA camera boot
+After=local-fs.target display-manager.service
+ConditionPathExists=/var/lib/gz302-camera-auto/enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/gz302-camera/scripts/auto-install.py
+WorkingDirectory=/var/lib/gz302-camera-auto
+Environment=LC_ALL=C
+Nice=10
+PrivateTmp=yes
+ProtectHome=yes
+TimeoutStartSec=1h
+TimeoutStopSec=120
+KillMode=mixed

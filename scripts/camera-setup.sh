@@ -11,8 +11,14 @@ if [[ ${1:-} == uninstall && $# == 2 ]]; then
 fi
 kernel_profile "$kernel" || { echo "Unsupported kernel $kernel" >&2; exit 1; }
 state=/var/lib/gz302-fedora-camera
-key="$state/module.key"
-certificate="$state/module.der"
+keydir=$state
+signer='GZ302 Fedora Camera Module Signing'
+if [[ ${1:-} == install && ${GZ302_KEYDIR:-} == /var/lib/gz302-camera-test ]]; then
+    keydir=/var/lib/gz302-camera-test
+    signer='GZ302 Camera Test Module Signing'
+fi
+key="$keydir/module.key"
+certificate="$keydir/module.der"
 modules="/usr/lib/modules/$kernel/updates/gz302-fedora-camera"
 firmware=/usr/lib/firmware/amdgpu
 image="/boot/initramfs-$kernel.img"
@@ -65,13 +71,18 @@ fi
 [[ $EUID == 0 ]] || fail 'This operation requires sudo.'
 
 key_is_enrolled() {
-    local subject fingerprint
-    subject=$(openssl x509 -in "$certificate" -inform DER -noout -fingerprint -sha1)
-    fingerprint=${subject#*=}
-    mokutil --list-enrolled | awk -v fp="$fingerprint" '
-        tolower($0) ~ /sha1 fingerprint:/ && tolower($NF)==tolower(fp) { found=1 }
-        END {exit !found}
-    '
+    local directory enrolled result=1
+    directory=$(mktemp -d) || return 1
+    if (cd "$directory" && mokutil --export); then
+        for enrolled in "$directory"/*.der; do
+            if cmp -s "$enrolled" "$certificate"; then
+                result=0
+                break
+            fi
+        done
+    fi
+    rm -rf -- "$directory"
+    return "$result"
 }
 
 exec 9>/run/gz302-camera.lock
@@ -145,6 +156,7 @@ esac
 for path in "$modules" "$conf" "$backup" "$record/installed"; do
     [[ ! -e "$path" ]] || fail "An installation already uses $path."
 done
+install -d -m 0700 "$state"
 shared=false
 while read -r _ file; do
     if [[ -e "$firmware/$file" || -L "$firmware/$file" ]]; then
@@ -163,7 +175,7 @@ for name in "${names[@]}"; do
     [[ $(modinfo -k "$kernel" -F filename "$name") == */kernel/* ]] || fail "An existing override supplies $name."
 done
 
-work=$(mktemp -d)
+work=$(mktemp -d /var/tmp/gz302-install.XXXXXXXX)
 candidate=
 started=false
 done_installing=false
@@ -172,7 +184,9 @@ rollback() {
     if "$started" && ! "$done_installing"; then
         rm -f "$backup.partial"
         if [[ -f "$backup" ]]; then
-            cp -a -- "$backup" "$image"
+            restore=$(mktemp --tmpdir=/boot .gz302-restore.XXXXXXXX)
+            cp -a -- "$backup" "$restore"
+            mv -T "$restore" "$image"
             unlink -- "$backup"
         fi
         [[ ! -e "$record/installed" ]] || unlink -- "$record/installed"
@@ -189,6 +203,7 @@ rollback() {
     return "$status"
 }
 trap rollback EXIT
+trap 'exit 1' HUP INT TERM
 
 install -d -m 0700 "$record"
 started=true
@@ -206,7 +221,7 @@ restorecon -R "$modules"
 depmod "$kernel"
 for name in "${names[@]}"; do
     [[ $(realpath "$(modinfo -k "$kernel" -F filename "$name")") == "$modules/$name.ko" ]]
-    [[ $(modinfo -k "$kernel" -F signer "$name") == 'GZ302 Fedora Camera Module Signing' ]]
+    [[ $(modinfo -k "$kernel" -F signer "$name") == "$signer" ]]
 done
 
 printf '%s\n' 'softdep amdgpu pre: amd_isp4' > "$state/modprobe.conf"
@@ -221,7 +236,11 @@ CONFIG
 sed -i "s/@KERNEL@/$kernel/" "$work/dracut.conf"
 install -m 0644 "$work/dracut.conf" "$conf"
 restorecon "$conf"
-dracut "$work/camera.img" "$kernel"
+if [[ ${GZ302_TRIAL:-} == "/boot/gz302-$kernel.img" ]]; then
+    cp -- "$GZ302_TRIAL" "$work/camera.img"
+else
+    dracut "$work/camera.img" "$kernel"
+fi
 lsinitrd "$work/camera.img" > "$work/contents"
 for name in "${names[@]}"; do
     path=$(awk -v name="$name" '$NF ~ ("/updates/gz302-fedora-camera/" name "\\.ko$") {print $NF}' "$work/contents")

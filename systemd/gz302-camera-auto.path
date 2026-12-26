@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for Fedora kernel installations
+
+[Path]
+PathChanged=/usr/src/kernels
+PathChanged=/usr/lib/modules
+
+[Install]
+WantedBy=multi-user.target
